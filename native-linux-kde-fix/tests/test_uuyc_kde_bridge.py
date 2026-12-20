@@ -131,6 +131,103 @@ class LockerInputTests(unittest.TestCase):
         self.send(30, -30, 14, -14, 29, 42, 22, -22, -42, -29, 1, -1, 28, -28)
         self.assertEqual(self.output(), [30, -30, 14, -14, 1, -1, 28, -28])
 
+    def test_ime_separator_after_any_discarded_non_ascii(self):
+        for digits in ((4, 11, 5, 3), (3, 11, 11, 11, 11)):  # U+3042 / U+20000
+            with self.subTest(digits=digits):
+                self.worker.portal.reset_mock()
+                self.item.clear()
+                self.item['keys'] = set()
+                self.compose(*digits)
+                self.compose(3, 11)  # U+0020 is ignored once
+                self.compose(4, 10)  # U+0039 -> 9
+                self.assertEqual(self.output(), [10, -10])
+
+    def test_control_character_does_not_suppress_space(self):
+        self.compose(32)  # U+000D
+        self.compose(3, 11)  # U+0020
+        self.assertEqual(self.output(), [57, -57])
+
+    def test_prefix_timeout_flushes_ctrl(self):
+        with patch.object(bridge.GLib, 'timeout_add', return_value=7) as add:
+            self.send(29)
+        self.assertEqual(self.output(), [])
+        self.assertEqual(self.item['ime_prefix'][1], 7)
+        args = add.call_args[0]
+        self.assertEqual(args[0], 150)
+        self.assertEqual(args[1](*args[2:]), bridge.GLib.SOURCE_REMOVE)
+        self.assertNotIn('ime_prefix', self.item)
+        self.send(-29)
+        self.assertEqual(self.output(), [29, -29])
+
+
+class LayoutDetectionTests(unittest.TestCase):
+    def setUp(self):
+        self.worker = bridge.Bridge.__new__(bridge.Bridge)
+        self.worker.bus = Mock()
+        self.worker.layout_list_cache = None
+
+    @staticmethod
+    def reply(value):
+        result = Mock()
+        result.unpack.return_value = (value,)
+        return result
+
+    def configure(self, layouts, index):
+        self.worker.bus.call_sync.side_effect = [self.reply(layouts), self.reply(index)]
+
+    def test_plain_us_layout_requires_standard_variant(self):
+        layouts = [('us', '', 'English (US)')]
+        for variant in ('', 'basic'):
+            with self.subTest(variant=variant):
+                self.worker.layout_list_cache = None
+                self.configure(layouts, 0)
+                with patch.object(bridge, 'kde_layouts', return_value=[('us', variant)]):
+                    self.assertTrue(self.worker.us_layout())
+        for variant in ('intl', 'dvorak'):
+            with self.subTest(variant=variant):
+                self.worker.layout_list_cache = None
+                self.configure(layouts, 0)
+                with patch.object(bridge, 'kde_layouts', return_value=[('us', variant)]):
+                    self.assertFalse(self.worker.us_layout())
+
+    def test_layout_list_is_cached(self):
+        self.worker.bus.call_sync.side_effect = [
+            self.reply([('us', '', 'English (US)')]), self.reply(0), self.reply(0)]
+        with patch.object(bridge, 'kde_layouts', return_value=[('us', '')]):
+            self.assertTrue(self.worker.us_layout())
+            self.assertTrue(self.worker.us_layout())
+        self.assertEqual(self.worker.bus.call_sync.call_count, 3)
+
+    def test_layout_query_failure_fails_closed(self):
+        self.worker.bus.call_sync.side_effect = bridge.GLib.Error.new_literal(
+            bridge.Gio.DBusError.quark(), 'failed', int(bridge.Gio.DBusError.FAILED))
+        self.assertFalse(self.worker.us_layout())
+
+    def test_kde_layouts_reads_variants_and_handles_missing_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.dict(os.environ, XDG_CONFIG_HOME=directory):
+                self.assertEqual(bridge.kde_layouts(), [])
+            path = Path(directory) / 'kxkbrc'
+            path.write_text('[Layout]\nLayoutList=us,ru\nVariantList=intl,\n', encoding='utf-8')
+            with patch.dict(os.environ, XDG_CONFIG_HOME=directory):
+                self.assertEqual(bridge.kde_layouts(), [('us', 'intl'), ('ru', '')])
+
+    def test_us_key_table_covers_all_printable_ascii(self):
+        self.assertEqual(set(bridge.US_KEYS), {chr(code) for code in range(32, 127)})
+
+
+class LockerQueryTests(unittest.TestCase):
+    def test_lock_query_failure_is_logged_and_fails_open(self):
+        worker = bridge.Bridge.__new__(bridge.Bridge)
+        worker.bus = Mock()
+        worker.bus.call_sync.side_effect = bridge.GLib.Error.new_literal(
+            bridge.Gio.DBusError.quark(), 'failed', int(bridge.Gio.DBusError.FAILED))
+        worker.locked_error_log = None
+        with patch.object(bridge, 'log') as log:
+            self.assertFalse(worker.locked())
+            self.assertFalse(worker.locked())
+        log.assert_called_once()
+
 
 class BridgeTests(unittest.TestCase):
     def test_uu_wheel_direction_is_corrected_for_kde_on_both_axes(self):

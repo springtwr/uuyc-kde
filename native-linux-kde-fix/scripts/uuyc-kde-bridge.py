@@ -6,6 +6,7 @@
 """
 import argparse
 import array
+import configparser
 import fcntl
 import hashlib
 import json
@@ -33,7 +34,9 @@ REMOTE = 'org.freedesktop.portal.RemoteDesktop'
 CAST = 'org.freedesktop.portal.ScreenCast'
 STATE_SIGNATURE = '(ua((ssss)a(siiddada{sv})a{sv})a(iiduba(ssss)a{sv})a{sv})'
 LAYOUT_REFRESH_SECONDS = 15
+LAYOUT_LIST_CACHE_SECONDS = 5
 DISPLAY_QUERY_LOG_INTERVAL_SECONDS = 60
+LOCK_QUERY_LOG_INTERVAL_SECONDS = 60
 ROTATION_NAMES = {0: 'none', 1: 'left', 2: 'inverted', 3: 'right'}
 SUPPORTED_SCALES = (1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0)
 MIN_LOGICAL_MODE_WIDTH = 640
@@ -427,12 +430,34 @@ def led_active(suffix):
     return any(p.read_text().strip() == '1' for p in Path('/sys/class/leds').glob(f'*::{suffix}/brightness'))
 
 
+def kde_layouts():
+    # KWin exposes only the short layout name over D-Bus; the XKB variant
+    # lives in kxkbrc and is needed to tell standard US from Dvorak/intl/etc.
+    config_home = os.environ.get('XDG_CONFIG_HOME')
+    path = (Path(config_home) if config_home else Path.home() / '.config') / 'kxkbrc'
+    parser = configparser.RawConfigParser(strict=False)
+    try:
+        with path.open(encoding='utf-8') as stream:
+            parser.read_file(stream)
+    except (OSError, UnicodeError, configparser.Error):
+        return []
+    if not parser.has_section('Layout'):
+        return []
+    section = parser['Layout']
+    layouts = [entry.strip() for entry in section.get('LayoutList', '').split(',')]
+    variants = [entry.strip() for entry in section.get('VariantList', '').split(',')]
+    variants.extend([''] * (len(layouts) - len(variants)))
+    return list(zip(layouts, variants))
+
+
 class Bridge:
     def __init__(self, state_file):
         self.bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
         self.portal = Portal(self.bus, state_file, self.revoked)
         self.objects, self.names = {}, []
         self.layout = layout_state()
+        self.layout_list_cache = None
+        self.locked_error_log = None
         self.display_cache = None
         self.last_query_log = None
         self.query_suppressed = 0
@@ -734,7 +759,12 @@ class Bridge:
             return self.bus.call_sync('org.freedesktop.ScreenSaver', '/ScreenSaver',
                 'org.freedesktop.ScreenSaver', 'GetActive', None, GLib.VariantType.new('(b)'),
                 Gio.DBusCallFlags.NO_AUTO_START, 250, None).unpack()[0]
-        except GLib.Error:
+        except GLib.Error as error:
+            now = time.monotonic()
+            last = getattr(self, 'locked_error_log', None)
+            if last is None or now - last >= LOCK_QUERY_LOG_INTERVAL_SECONDS:
+                self.locked_error_log = now
+                log('lock_state_query_failed', reason=str(error))
             return False
 
     def us_layout(self):
@@ -742,9 +772,21 @@ class Bridge:
             return self.bus.call_sync('org.kde.keyboard', '/Layouts', 'org.kde.KeyboardLayouts',
                 method, None, None, Gio.DBusCallFlags.NO_AUTO_START, 250, None).unpack()[0]
         try:
-            return query('getLayoutsList')[query('getLayout')][0] == 'us'
-        except (GLib.Error, IndexError):
+            now = time.monotonic()
+            cached = getattr(self, 'layout_list_cache', None)
+            if cached is None or now - cached[0] >= LAYOUT_LIST_CACHE_SECONDS:
+                cached = (now, query('getLayoutsList'))
+                self.layout_list_cache = cached
+            layouts = cached[1]
+            index = query('getLayout')
+            short_name = layouts[index][0]
+        except (GLib.Error, IndexError, TypeError, KeyError):
             return False
+        if short_name != 'us':
+            return False
+        configured = kde_layouts()
+        return (index < len(configured) and configured[index][0] == 'us'
+                and configured[index][1] in ('', 'basic'))
 
     def send_key(self, item, name, code, down):
         self.portal.notify(name, 'iu', (code, int(down)))
@@ -806,16 +848,17 @@ class Bridge:
         return False
 
     def type_printable(self, item, value):
-        # Some phone IMEs insert a separator between Han and Latin text.
-        # Ignore just one encoded space after a discarded Han character.
-        deadline = item.pop('han_separator_until', 0)
-        if 0x3400 <= value <= 0x4DBF or 0x4E00 <= value <= 0x9FFF:
-            item['han_separator_until'] = time.monotonic() + 8
-            return
+        # Some phone IMEs insert a separator between non-ASCII and Latin text.
+        # Ignore just one encoded space after a discarded non-ASCII character.
+        deadline = item.pop('ime_separator_until', 0)
         if value == 0x20 and time.monotonic() < deadline:
             return
         # Never replay unsupported code points as digits or submit a control character.
-        if not 32 <= value <= 126 or not self.us_layout():
+        if not 32 <= value <= 126:
+            if value >= 128:
+                item['ime_separator_until'] = time.monotonic() + 8
+            return
+        if not self.us_layout():
             return
         char = chr(value)
         code, shift = US_KEYS[char]
@@ -839,10 +882,10 @@ class Bridge:
             if name == KEYCODE and self.locker_key(item, code, down):
                 return
             if down and (name != KEYCODE or code != 14):  # Backspace may precede the separator.
-                item.pop('han_separator_until', None)
+                item.pop('ime_separator_until', None)
             self.send_key(item, name, code, down)
         elif name == 'NotifyPointerButton':
-            item.pop('han_separator_until', None)
+            item.pop('ime_separator_until', None)
             code, down = args
             self.portal.notify(name, 'iu', (code, int(down)))
             item['buttons'].add(code) if down else item['buttons'].discard(code)

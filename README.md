@@ -53,6 +53,7 @@ sudo pacman -R uuyc-kde
 | 会话撤销后无法恢复 | `Could not register app ID: Connection already associated with an application ID` | Portal `Register` 只做一次；会话被撤销后异步重新授权（指数退避，最多 5 次） |
 | 布局变化导致手机端断连 | 修改分辨率/缩放/旋转后远控断开，需要在手机端手动重连 | 保留 Mutter 会话与 Portal 授权，按 `MonitorsChanged` 更新流几何，不再发送 `Closed` |
 | 分数缩放后无法取屏 | 1600×900 + 150% 时提示 `-1: native capture target is unavailable` | 使用 physical layout-mode 上报物理流尺寸，避免逻辑尺寸乘回缩放产生 1 像素取整偏差 |
+| 锁屏手机输入法异常 | Android 端使用手机系统输入法时，UU 以 `Ctrl+Shift+U`、十六进制码点和回车输入文本，Plasma 锁屏没有组合输入上下文，导致一个字符变成多个字符并提前提交；误输汉字后切回英文还可能多出前导空格 | 桥接层在锁屏时识别该序列，转换为标准 US 布局的 evdev 按键并消费序列回车；丢弃非 ASCII 字符后忽略一个编码空格 |
 
 ## 实现原理与能力边界
 
@@ -60,6 +61,7 @@ sudo pacman -R uuyc-kde
 - 本兼容包在 KDE Wayland 上冒充这些 Mutter 接口，将其转换为 `xdg-desktop-portal` 的 `RemoteDesktop` / `ScreenCast` 与 PipeWire 取屏；剪贴板桥使用 KWin 的 `ext-data-control-v1` 与 XWayland 剪贴板互通。
 - 已验证：取屏与键鼠输入、分数缩放输入换算、远程修改被控端分辨率与显示缩放、剪贴板文本/图片/文件列表双向互通、锁屏状态下远程查看并解锁。修改分辨率/缩放/布局触发 `MonitorsChanged` 后会保留会话并自动恢复画面与输入，不需要在手机端手动重连。
 - 未验证或暂不支持：镜像/跨屏、增删显示器、修改主屏等复杂多屏布局配置（`ApplyMonitorsConfig` 返回 `NotSupported`）、GNOME Shell 拖拽扩展对应的拖拽会话能力、登录界面及未登录远控；其他桌面环境或 KDE/UU 版本不保证兼容。
+- 锁屏手机输入法兼容仅支持标准 US 布局（variant 为空或 `basic`）的 95 个可打印 ASCII 字符。已识别序列中的控制字符、非 ASCII 字符，或无法确认标准 US 布局时的输入会被丢弃；手动输入相同 `Ctrl+Shift+U` 序列也会被识别。序列超时或中断后，后续按键恢复普通转发。丢弃非 ASCII 字符后若 8 秒内出现编码空格，会忽略一次；这属于针对中英文混输的启发式规则，手机输入法若把用户主动输入的空格也编码为 `U+0020`，该空格也可能被忽略。
 - 已知限制：在当前 Linux 端，通过 Android 客户端修改被控端分辨率后，可能无法再切回被控端原本的默认分辨率（实测机型默认为 1920×1080，其他分辨率同理）。该问题属于当前 Linux 端问题，不是手机端问题，清除手机端 UU 应用数据也无法恢复；Android/HarmonyOS 客户端“跟随被控端”入口在部分版本还可能提示需要更新被控端。
 
 ### 临时解决方案：分辨率切不回被控端默认分辨率
