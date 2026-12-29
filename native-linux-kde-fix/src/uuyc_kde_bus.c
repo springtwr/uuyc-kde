@@ -48,7 +48,8 @@ static int enter_desktop(uid_t uid) {
 static void restore_root(int saved_errno) {
     if (syscall(SYS_setresuid, 0, 0, 0)) {
         static const char message[] = "uuyc-kde: failed to restore bus caller credentials\n";
-        (void)write(STDERR_FILENO, message, sizeof(message) - 1);
+        ssize_t written = write(STDERR_FILENO, message, sizeof(message) - 1);
+        (void)written;
         _exit(126);
     }
     errno = saved_errno;

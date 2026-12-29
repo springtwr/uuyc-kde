@@ -37,13 +37,12 @@ install='uuyc-kde.install'
 options=('!strip' '!debug')
 
 # 下载地址不带版本号，升级客户端时需同时更新 pkgver 与校验和。
+# 上游完整 deb 版本记录在 packaging/upstream-deb-version；本地升级使用 scripts/prepare-release.sh。
 _repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 source=("$pkgname::git+file://$_repo_root"
-        "uuyc-bin-${pkgver}.deb::https://api.nrd.nie.163.com/api/v1/release/dl/8?channel=gwqd"
-        'uuyc.tmpfiles')
+        "uuyc-bin-${pkgver}.deb::https://api.nrd.nie.163.com/api/v1/release/dl/8?channel=gwqd")
 sha256sums=('SKIP'
-            '1a12441fc115fd023840990afc94afdc2feeb28a211a4f9d624685f4cb4b215c'
-            '8b96ad973f1a80d43c50f976c879ac564d60c0756ff5f353947160f466dd76ac')
+            '1a12441fc115fd023840990afc94afdc2feeb28a211a4f9d624685f4cb4b215c')
 
 build() {
     cd "$pkgname"
@@ -83,7 +82,7 @@ package() {
         "$pkgdir/usr/lib/systemd/system/uuyc.service"
     grep -q 'LD_PRELOAD=/usr/lib/uuyc-kde/bus.so' "$pkgdir/usr/lib/systemd/system/uuyc.service"
 
-    install -Dm644 "$srcdir/uuyc.tmpfiles" "$pkgdir/usr/lib/tmpfiles.d/uuyc.conf"
+    install -Dm644 packaging/arch/uuyc.tmpfiles "$pkgdir/usr/lib/tmpfiles.d/uuyc.conf"
     install -Dm644 "$pkgdir/opt/uuyc/bin/licenses.txt" \
         "$pkgdir/usr/share/licenses/$pkgname/licenses.txt"
     install -Dm644 "$pkgdir/opt/uuyc/bin/QtLGPL3License.txt" \
@@ -101,6 +100,8 @@ package() {
                    native-linux-kde-fix/scripts/portal_state.py "$lib/"
     install -m0755 "native-linux-kde-fix/build/helpers/uu-clipboard-bridge" "$lib/"
     install -m0644 "native-linux-kde-fix/build/helpers/bus.so" "$lib/"
+    # 上游二进制已预先 strip，这里只清理本包自行编译的两个辅助文件。
+    strip --strip-unneeded "$lib/uu-clipboard-bridge" "$lib/bus.so"
 
     install -Dm755 packaging/arch/uuyc-kde-check "$pkgdir/usr/bin/uuyc-kde-check"
 

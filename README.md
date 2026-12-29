@@ -12,7 +12,7 @@
 
 从 [Releases](https://github.com/springtwr/uuyc-kde/releases) 下载 `.pkg.tar.zst` 并安装
 ```sh
-sudo pacman -U ./uuyc-kde_<version>_linux_amd64.pkg.tar.zst
+sudo pacman -U ./uuyc-kde_<pkgver>-<pkgrel>_linux_amd64.pkg.tar.zst
 ```
 
 ### 方式二：克隆仓库本地打包
@@ -81,6 +81,53 @@ sudo pacman -R uuyc-kde
 4. 打开手机端 UU 远程，设备列表会出现两台名称相同的 Linux 设备：选择刚注册的新设备连接；旧设备已无法再远控，手动从列表中删除。
 
 注意：删除 `/var/lib/Netease/uuyc` 会重置设备标识、登录信息与远程协助码。若之后再次在手机端选择非默认的固定分辨率，问题可能复发，需要重复上述步骤。
+
+## 维护与发布
+
+### 上游版本检查
+
+仓库通过 `.github/workflows/upstream-check.yml` 每天检查一次官方下载接口：
+
+```text
+https://api.nrd.nie.163.com/api/v1/release/dl/8?channel=gwqd
+```
+
+工作流会从 302 响应的 `Location` 解析完整上游 deb 版本，与 `packaging/upstream-deb-version` 比较。发现新版本时会创建 Issue 并分配给仓库所有者，由 GitHub 发送邮件通知；如果同版本已有未关闭 Issue 则跳过创建，避免重复通知。该工作流只有 `contents: read` 和 `issues: write` 权限，不保存任何 AUR 或仓库写权限密钥。
+
+请确认 GitHub 账号已验证邮箱，并在 GitHub 通知设置中开启 Issue 分配的邮件通知。也可以手动在 Actions 页面触发 `Upstream Check` 进行验证。注意 GitHub 公共仓库长期（约 60 天）没有活动时可能停用定时工作流；长期停更后建议在 Actions 页面手动触发或恢复仓库活动。
+
+### 本地准备发布
+
+收到上游更新通知后，在本地执行：
+
+```sh
+git pull
+./scripts/prepare-release.sh --build --commit 4.54.0.xxxx-1
+```
+
+脚本会：
+
+- 从官方接口下载指定版本的 `.deb`，校验 `.deb` 的 `Version:`；
+- 更新 `packaging/arch/PKGBUILD` 的 `pkgver`、`pkgrel` 和 deb 的 `sha256sums`；
+- 更新 `packaging/upstream-deb-version`；
+- 把下载的 `.deb` 缓存到 `packaging/arch/`（该目录已被 `.gitignore` 忽略）；
+- 执行 `makepkg -f` 本地构建验证；
+- 使用 `--commit` 时在本地创建 commit 和 `v<pkgver>-<pkgrel>` tag，但不会 push。
+
+不传版本号时使用官方接口当前返回的版本；`--no-build` 可以跳过本地构建。脚本不会自动 push，确认 diff 和构建结果后手动推送：
+
+```sh
+git push origin main
+git push origin v4.54.0.xxxx-1
+```
+
+推送 `v*` tag 后，`.github/workflows/release.yml` 会运行测试、构建并发布 GitHub Release。Release 工作流会校验 tag 必须等于 PKGBUILD 中的 `<pkgver>-<pkgrel>`，并保持包内版本与本地构建一致。
+
+`workflow_dispatch` 的 `version` 输入只影响手动构建产物的文件名，不会修改 PKGBUILD 版本，也不会创建 Release。
+
+### 旧版本重建说明
+
+官方 `.deb` 下载接口不带版本号，总是返回当前最新版。上游发布新版后，旧 tag 的 `sha256sums` 校验会失败；如需重建旧版本，必须保留对应的本地 `.deb` 缓存（脚本下载后也会保存在 `packaging/arch/` 中）。GitHub Release 已发布的二进制包不受影响。
 
 ## 致谢
 

@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "手动构建的版本号（仅用于产物命名，不会创建 Release）"
+        description: "手动构建的产物命名版本（不修改包内版本，不会创建 Release）"
         required: false
         default: "v0.0.0-dev"
 
@@ -25,7 +25,7 @@ jobs:
     name: Check
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: 语法检查
         run: |
           set -euo pipefail
@@ -35,6 +35,7 @@ jobs:
           bash -n native-linux-kde-fix/scripts/build-clipboard-bridge.sh
           bash -n packaging/arch/PKGBUILD
           bash -n packaging/arch/uuyc-kde.install
+          bash -n scripts/prepare-release.sh
           sh -n packaging/arch/uuyc-kde-check
           echo "全部通过"
 
@@ -56,7 +57,7 @@ jobs:
             python-gobject kscreen xdg-desktop-portal xdg-desktop-portal-kde \
             pipewire xorg-server-xvfb xclip xorg-xprop kwin ffmpeg
 
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
@@ -76,28 +77,38 @@ jobs:
       - name: 构建 Arch 包
         env:
           VERSION: ${{ github.ref_type == 'tag' && github.ref_name || inputs.version }}
+          REF_TYPE: ${{ github.ref_type }}
         run: |
           set -euo pipefail
-          VER="${VERSION#v}"
-          [ -n "$VER" ] || VER="0.0.0_dev"
-          # makepkg 不允许 pkgver 含连字符，用下划线代替。
-          VER="${VER//-/_}"
           cp -a packaging/arch /tmp/arch
+          if [ "$REF_TYPE" = "tag" ]; then
+            TAG="${VERSION#v}"
+            PKGVER=$(sed -n 's/^pkgver=//p' /tmp/arch/PKGBUILD)
+            PKGREL=$(sed -n 's/^pkgrel=//p' /tmp/arch/PKGBUILD)
+            if [ "$TAG" != "${PKGVER}-${PKGREL}" ]; then
+              echo "tag v${TAG} 与 PKGBUILD 版本 ${PKGVER}-${PKGREL} 不一致" >&2
+              exit 1
+            fi
+            # 包内版本保持 PKGBUILD 的 pkgver/pkgrel，避免 Release 包和本地包版本不一致。
+            ARTIFACT_VERSION="$TAG"
+          else
+            ARTIFACT_VERSION="${VERSION#v}"
+            ARTIFACT_VERSION="${ARTIFACT_VERSION//-/_}"
+            [ -n "$ARTIFACT_VERSION" ] || ARTIFACT_VERSION="0.0.0_dev"
+          fi
           # 用当前检出的源码构建，而不是某个远端 tag：
           # 这样发布产物与本提交一致，workflow_dispatch 也不要求存在同名 tag。
           # 只改 git 源指向，保留客户端 .deb 等本地源文件。
           sed -i "s|^_repo_root=.*|_repo_root=$GITHUB_WORKSPACE|" /tmp/arch/PKGBUILD
-          sed -i "s|^pkgver=.*|pkgver=$VER|" /tmp/arch/PKGBUILD
-          sed -i "s|^pkgrel=.*|pkgrel=1|" /tmp/arch/PKGBUILD
           chown -R builder:builder /tmp/arch
           su -m builder -c 'cd /tmp/arch && makepkg -f --noconfirm --nodeps'
           mkdir -p dist
           pkg=$(ls /tmp/arch/uuyc-kde-*.pkg.tar.zst | head -1)
-          cp "$pkg" "dist/uuyc-kde_${VER}_linux_amd64.pkg.tar.zst"
+          cp "$pkg" "dist/uuyc-kde_${ARTIFACT_VERSION}_linux_amd64.pkg.tar.zst"
           ls -la dist
 
       - name: 上传产物
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: arch-package
           path: dist/*
@@ -112,10 +123,10 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: 下载产物
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: dist
           merge-multiple: true
@@ -127,7 +138,7 @@ jobs:
           cat checksums.txt
 
       - name: 发布
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
         with:
           tag_name: ${{ github.ref_name }}
           name: uuyc-kde ${{ github.ref_name }}
@@ -143,7 +154,7 @@ jobs:
             UU 远程 Linux 客户端 + KDE Plasma Wayland 兼容层，**系统级** Arch 包。包内已含客户端，会替换 AUR 的 `uuyc-bin`；客户端由第三方从官方 `.deb` 打包，非官方维护。
 
             ```sh
-            sudo pacman -U ./uuyc-kde_<version>_linux_amd64.pkg.tar.zst
+            sudo pacman -U ./uuyc-kde_<pkgver>-<pkgrel>_linux_amd64.pkg.tar.zst
             ```
 
             安装后无需额外设置。兼容服务在启动 UU 客户端时自动拉起；首次启动会在 KDE 弹出屏幕共享授权框，请选择要共享的显示器并勾选「记住」。

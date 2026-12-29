@@ -8,7 +8,12 @@ mkdir -p "$generated_dir"
 protocol="$repo_dir/protocols/ext-data-control-v1.xml"
 wayland-scanner client-header "$protocol" "$generated_dir/ext-data-control-v1-client.h"
 wayland-scanner private-code "$protocol" "$generated_dir/ext-data-control-v1.c"
-cc -std=c11 -O2 -Wall -Wextra -Werror -I "$generated_dir" \
+# makepkg 会通过 CFLAGS/LDFLAGS 注入 hardening 参数；单独运行时使用默认值。
+cflags=${CFLAGS:--O2}
+ldflags=${LDFLAGS:--Wl,-z,relro,-z,now}
+# shellcheck disable=SC2086,SC2046
+cc -std=c11 $cflags -Wall -Wextra -Werror -I "$generated_dir" \
+    $(pkg-config --cflags wayland-client) \
     -o "$output_dir/uu-clipboard-bridge" \
     "$repo_dir/src/uu_clipboard_bridge.c" "$generated_dir/ext-data-control-v1.c" \
-    -lX11 -lXfixes $(pkg-config --cflags --libs wayland-client)
+    $ldflags -lX11 -lXfixes $(pkg-config --libs wayland-client)

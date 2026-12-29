@@ -19,8 +19,11 @@ for unit in systemd/*.service; do
 done
 HOME="$unit_home" XDG_RUNTIME_DIR="$unit_runtime" \
     systemd-analyze --user verify "$unit_home"/*.service
-cc -O2 -Wall -Wextra -Werror tests/uuyc_kde_bus_probe.c \
-    -o build/helpers/bus-probe $(pkg-config --cflags --libs dbus-1) -pthread
+cflags=${CFLAGS:--O2}
+ldflags=${LDFLAGS:--Wl,-z,relro,-z,now}
+# shellcheck disable=SC2086,SC2046
+cc $cflags -Wall -Wextra -Werror tests/uuyc_kde_bus_probe.c \
+    -o build/helpers/bus-probe $ldflags $(pkg-config --cflags --libs dbus-1) -pthread
 # 在私有会话总线上真正运行探针，而不是仅打印命令。普通用户下 shim 不介入，
 # 这里验证 20 个已认证连接保持调用者的 UID。
 if command -v dbus-run-session >/dev/null 2>&1; then

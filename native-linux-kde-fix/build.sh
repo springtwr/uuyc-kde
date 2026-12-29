@@ -7,9 +7,13 @@ for tool in cc pkg-config wayland-scanner bash; do
 done
 pkg-config --exists dbus-1 wayland-client x11 xfixes
 mkdir -p "$root/build/helpers"
-cc -shared -fPIC -O2 -Wall -Wextra -Werror \
+# makepkg 会通过 CFLAGS/LDFLAGS 注入 hardening 参数；单独运行 build.sh 时使用默认值。
+cflags=${CFLAGS:--O2}
+ldflags=${LDFLAGS:--Wl,-z,relro,-z,now}
+# shellcheck disable=SC2086,SC2046
+cc -shared -fPIC $cflags -Wall -Wextra -Werror \
     $(pkg-config --cflags dbus-1) "$root/src/uuyc_kde_bus.c" \
     -o "$root/build/helpers/bus.so" \
-    -Wl,--no-as-needed $(pkg-config --libs dbus-1) -Wl,--as-needed -ldl -pthread
+    $ldflags -Wl,--no-as-needed $(pkg-config --libs dbus-1) -Wl,--as-needed -ldl -pthread
 bash "$root/scripts/build-clipboard-bridge.sh" "$root/build/helpers"
 printf '%s\n' '已生成 build/helpers/bus.so 与 build/helpers/uu-clipboard-bridge。'

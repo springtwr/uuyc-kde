@@ -1,0 +1,109 @@
+name: Upstream Check
+
+on:
+  schedule:
+    # 每天 UTC 03:17（北京时间 11:17）检查一次，避开整点以降低 schedule 延迟。
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: upstream-check
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: 检查 UU 远程上游版本
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          MAINTAINER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+
+          endpoint='https://api.nrd.nie.163.com/api/v1/release/dl/8?channel=gwqd'
+          location=$(curl -fsSI --retry 3 --retry-delay 2 --max-time 30 "$endpoint" |
+            tr -d '\r' |
+            awk 'tolower($1) == "location:" { print $2; exit }')
+          upstream=$(printf '%s\n' "$location" |
+            sed -n 's|.*/nrd-uuyc_\([^/?#]*\)_amd64\.deb.*|\1|p')
+
+          if [ -z "$upstream" ]; then
+            echo "无法从 Location 解析上游版本：$location" >&2
+            exit 1
+          fi
+          if [[ ! "$upstream" =~ ^[0-9][0-9A-Za-z.+~]*(-[0-9]+)?$ ]]; then
+            echo "解析出的上游版本格式异常：$upstream" >&2
+            exit 1
+          fi
+
+          current=$(tr -d '[:space:]' < packaging/upstream-deb-version)
+          echo "已记录版本：$current；上游最新版本：$upstream"
+          if [ "$upstream" = "$current" ]; then
+            echo "上游版本没有变化，跳过通知。"
+            exit 0
+          fi
+
+          workdir=$(mktemp -d)
+          trap 'rm -rf "$workdir"' EXIT
+          deb="$workdir/uuyc.deb"
+          body="$workdir/issue.md"
+
+          sha256='获取失败'
+          if curl -fsSL --retry 3 --retry-delay 2 --max-time 180 "$endpoint" -o "$deb"; then
+            sha256=$(sha256sum "$deb" | awk '{print $1}')
+          else
+            echo "下载 deb 计算 sha256 失败，将在 Issue 中标注。" >&2
+          fi
+
+          issue_title="[upstream] UU 远程 ${upstream} 已发布"
+          existing=$(gh issue list --state open --limit 100 --json number,title |
+            jq -r --arg title "$issue_title" \
+              '[.[] | select(.title == $title) | .number][0] // empty')
+          if [ -n "$existing" ]; then
+            echo "已存在同一版本的未关闭 Issue #$existing，跳过创建。"
+            exit 0
+          fi
+
+          cat > "$body" <<'EOF'
+          ## UU 远程上游版本更新
+
+          - 已记录版本：`@__CURRENT__`
+          - 上游最新版本：`@__UPSTREAM__`
+          - 官方下载接口：`@__ENDPOINT__`
+          - 新 `.deb` SHA-256：`@__SHA__`
+
+          @__MAINTAINER__ 请在本机按以下步骤准备发布（CI 不会推送代码或 AUR）：
+
+          1. 拉取最新 `main` 后运行：
+
+             ~~~sh
+             ./scripts/prepare-release.sh --build --commit "@__UPSTREAM__"
+             ~~~
+
+          2. 检查脚本生成的 `git diff` 和本地构建结果；
+          3. 按脚本输出的命令在本地 push 主仓库和 tag；
+          4. 关闭本 Issue，并确认 `packaging/upstream-deb-version` 已更新。
+          EOF
+
+          sed -i \
+            -e "s|@__CURRENT__|$current|g" \
+            -e "s|@__UPSTREAM__|$upstream|g" \
+            -e "s|@__ENDPOINT__|$endpoint|g" \
+            -e "s|@__SHA__|$sha256|g" \
+            -e "s|@__MAINTAINER__|$MAINTAINER|g" \
+            "$body"
+
+          gh issue create \
+            --title "$issue_title" \
+            --assignee "$MAINTAINER" \
+            --body-file "$body"
