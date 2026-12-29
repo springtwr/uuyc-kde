@@ -412,7 +412,7 @@ class Portal:
         self.call(REMOTE, name, '(oa{sv}' + signature + ')', (self.session, {}, *values))
 
 
-# UU Linux 4.50 sends IME text as Ctrl+Shift+U, hex digits, Enter.
+# UU Linux 4.50+ sends IME text as Ctrl+Shift+U, hex digits, Enter.
 # The Plasma locker has no Unicode composition context for this sequence.
 KEYCODE = 'NotifyKeyboardKeycode'
 CTRL, SHIFT, U, ENTER = 29, 42, 22, 28

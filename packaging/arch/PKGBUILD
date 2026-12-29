@@ -1,8 +1,8 @@
 # Maintainer: springtwr <springtwr@outlook.com>
 
 pkgname=uuyc-kde
-pkgver=4.50.0.7156
-pkgrel=7
+pkgver=4.53.0.8311
+pkgrel=1
 pkgdesc='网易 UU 远程 Linux 客户端（KDE Wayland 兼容修复）'
 arch=('x86_64')
 url='https://github.com/springtwr/uuyc-kde'
@@ -41,7 +41,8 @@ _repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 source=("$pkgname::git+file://$_repo_root"
         "uuyc-bin-${pkgver}.deb::https://api.nrd.nie.163.com/api/v1/release/dl/8?channel=gwqd"
         'uuyc.tmpfiles')
-sha256sums=('SKIP' 'bab02c29816cbf4daa36177542849a657551e2084d668daf473216f4e68b9171'
+sha256sums=('SKIP'
+            '1a12441fc115fd023840990afc94afdc2feeb28a211a4f9d624685f4cb4b215c'
             '8b96ad973f1a80d43c50f976c879ac564d60c0756ff5f353947160f466dd76ac')
 
 build() {
